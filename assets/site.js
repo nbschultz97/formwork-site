@@ -6,10 +6,9 @@
 'use strict';
 
 // ---- config ----------------------------------------------------------------------------------
-// Local preview (localhost / 127.0.0.1 / file://) keeps the mailto fallback; deployed builds use the
-// Cloudflare Pages Functions in /functions (R2 bucket "formwork-bids").
-const IS_LOCAL = ['localhost', '127.0.0.1', '', '[::1]'].includes(location.hostname);
-const SUBMIT_ENDPOINT = null; /* static hosting: email fallback until upload backend is live */
+// Production currently uses an email handoff. Enable /api/bid only after its storage,
+// receipt, notification and access controls have passed a deployed end-to-end check.
+const SUBMIT_ENDPOINT = null;
 const UPLOAD_ENDPOINT = '/api/upload';                     // functions/api/upload.ts (chunked multipart → R2)
 const CHUNK = 10 * 1024 * 1024;                            // 10 MB parts: R2 multipart min is 5 MB, Pages body limit 100 MB
 // ===== OWNER SETTINGS: change these here; nothing else in the site needs editing ==============
@@ -34,6 +33,25 @@ const DPR = () => Math.min(window.devicePixelRatio || 1, 2);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const loadImg = src => new Promise(r => { const i = new Image(); i.decoding = 'async'; i.onload = () => r(i); i.onerror = () => r(null); i.src = src; });
 const once = fn => { let v; return () => v || (v = fn()); };
+
+// Preserve only campaign labels across this browsing session, never contact fields or document URLs.
+// Labels describe the supplied URL; they are attribution hints, not verified acquisition evidence.
+const ATTRIBUTION_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'content_id'];
+const attribution = (() => {
+  const clean = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 160) : '';
+  const params = new URLSearchParams(location.search), current = {};
+  ATTRIBUTION_KEYS.forEach(key => { const value = clean(params.get(key)); if (value) current[key] = value; });
+  try {
+    if (Object.keys(current).length) sessionStorage.setItem('fw-inquiry-source', JSON.stringify({ at: Date.now(), tags: current }));
+    else {
+      const saved = JSON.parse(sessionStorage.getItem('fw-inquiry-source') || 'null');
+      if (saved && saved.at <= Date.now() && Date.now() - saved.at < 30 * 60 * 1000 && saved.tags) {
+        ATTRIBUTION_KEYS.forEach(key => { const value = clean(saved.tags[key]); if (value) current[key] = value; });
+      } else sessionStorage.removeItem('fw-inquiry-source');
+    }
+  } catch (_) { /* Blocked storage must not block an inquiry. Current-page labels still work. */ }
+  return current;
+})();
 
 $$('[data-year]').forEach(el => { el.textContent = new Date().getFullYear(); });
 
@@ -422,7 +440,7 @@ const intakeHTML = u => `
       <div class="field"><label class="mono dim" for="${u}-link">Paste a plan-room link</label><input id="${u}-link" name="link" type="url" inputmode="url" placeholder="https://  BuildingConnected · agency portal · Dropbox"></div>
       <div class="or mono dim"><span>or</span></div>
       <label class="bigdrop" for="${u}-files"><input id="${u}-files" type="file" multiple accept=".pdf,.zip,.dwg,.dwf,.xlsx,.xls,.docx,application/pdf,application/zip" hidden>
-        <b>Drop the bid set</b><span class="mono dim">PDF · ZIP · DWG · multi-file · 500 MB+ is fine</span><span class="mono orange pick">or click to choose files</span></label>
+        <b>${SUBMIT_ENDPOINT ? 'Drop the bid set' : 'Choose files for your email'}</b><span class="mono dim">${SUBMIT_ENDPOINT ? 'PDF · ZIP · DWG · multiple files' : 'Files stay here. Attach them in your email app, or use a share link for large sets.'}</span><span class="mono orange pick">Click to choose files</span></label>
       <ul class="flist"></ul>
       <div class="ierr mono orange" role="alert"></div>
       <div class="inav"><span class="mono dim">No account. No login.</span><button type="button" class="btn solid inext">Next →</button></div>
@@ -446,17 +464,23 @@ const intakeHTML = u => `
       </div>
       <div class="ierr mono orange" role="alert"></div>
       <div class="iprog" hidden><div class="mono dim"><span class="iprogl">Uploading</span><span class="iprogp">0%</span></div><div class="track"><i></i></div></div>
-      <div class="inav"><button type="button" class="btn iback">← Back</button><button type="submit" class="btn solid isend">Send the bid →</button></div>
+      <div class="inav"><button type="button" class="btn iback">← Back</button><button type="submit" class="btn solid isend">${SUBMIT_ENDPOINT ? 'Send the bid →' : 'Prepare email →'}</button></div>
     </fieldset>
   </form>
+  <div class="ihandoff" hidden tabindex="-1">
+    <h3>Ready to email.</h3>
+    <p class="ihandoff-status" role="status">Not sent yet. Open your email app, attach your files or add a share link, then send.</p>
+    <p>To: <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>. Selecting files here does not attach or upload them.</p>
+    <div class="field"><label class="mono dim" for="${u}-draft">Your inquiry · copy if your email app does not open</label><textarea id="${u}-draft" class="idraft" rows="12" readonly></textarea></div>
+    <div class="inav"><button type="button" class="btn ghost icopy">Copy inquiry</button><a class="btn solid iemail" href="mailto:${CONTACT_EMAIL}">Open email app →</a></div>
+    <p class="mono dim">We will confirm receipt by email. You can edit the form above and prepare it again.</p>
+  </div>
   <div class="iok" hidden>
     <div class="mono orange ititle"><span class="dot"></span>Received</div>
     <h3 class="slam">Received.</h3>
     <ol class="next">
-      <li><i></i><b>Received</b><span class="mono dim">Now</span><p>Your set is in. Nobody outside the team on your bid sees it.</p></li>
-      <li><i></i><b>Gap check</b><span class="mono dim">Within 24 hours</span><p>Missing sheets, conflicts and scope holes, written up as RFIs.</p></li>
-      <li><i></i><b>Call</b><span class="mono dim">Day 1</span><p>15 minutes. We walk you through what we found and what you want priced.</p></li>
-      <li><i></i><b>The number</b><span class="mono dim">Before bid day</span><p>Quantities and RFIs before the pre-bid. The priced estimate in your format, re-run on the last addendum.</p></li>
+      <li><i></i><b>Received</b><span class="mono dim">Now</span><p>Your inquiry has been saved. Keep this reference: <span class="ireceipt"></span>.</p></li>
+      <li><i></i><b>Scope review</b><p>We will review the documents and confirm what we can deliver, the price and the date before paid work begins.</p></li>
     </ol>
   </div>`;
 let intakeN = 0;
@@ -466,6 +490,30 @@ $$('[data-intake]').forEach(root => {
   const fileIn = $(`#${u}-files`, root), drop = $('.bigdrop', root), flist = $('.flist', root);
   const NAMES = ['The set', 'The bid', 'You'];
   let step = 0, picked = [];
+  const handoff = $('.ihandoff', root), draft = $('.idraft', root), handoffStatus = $('.ihandoff-status', root);
+  const prepareEmail = meta => {
+    const lines = [`Name: ${meta.name}`, `Company: ${meta.company}`, `Email: ${meta.email}`, `Phone: ${meta.phone}`, `Bid due: ${meta.biddate}`, `Trades: ${meta.trades.join(', ')}`, `Wants: ${meta.want}`, `Plan room: ${meta.link}`, ...(picked.length ? ['Files to attach or share (not uploaded):', ...picked.map(f => `  - ${f.name} (${mb(f.size)})`)] : []), `Inquiry page: ${meta.page}`, ...Object.entries(meta.attribution).map(([key, value]) => `Source ${key}: ${value}`)];
+    const body = lines.join('\n'), subject = 'Bid set — ' + meta.company;
+    draft.value = `To: ${CONTACT_EMAIL}\nSubject: ${subject}\n\n${body}`;
+    $('.iemail', root).href = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    handoffStatus.textContent = 'Not sent yet. Open your email app, attach your files or add a share link, then send.';
+    handoff.hidden = false;
+    handoff.focus({ preventScroll: true });
+    handoff.scrollIntoView({ block: 'nearest', behavior: RM ? 'auto' : 'smooth' });
+  };
+  $('.iemail', root).addEventListener('click', () => {
+    handoffStatus.textContent = 'Finish in your email app. This page cannot confirm that the app opened or that your message was sent. If nothing opens, copy the inquiry below.';
+  });
+  $('.icopy', root).addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(draft.value);
+      handoffStatus.textContent = 'Inquiry copied. Paste it into an email, attach your files or add a share link, then send. It has not been submitted here.';
+    } catch (_) {
+      draft.focus(); draft.select();
+      handoffStatus.textContent = 'Select and copy the inquiry below, then paste it into your email app. It has not been submitted here.';
+    }
+  });
+  form.addEventListener('input', () => { handoff.hidden = true; });
   const want = new URLSearchParams(location.search).get('want');
   if (want) { const r = $(`input[name=want][value="${CSS.escape(want)}"]`, root); if (r) r.checked = true; }
   const err = (msg) => { const e = $('.ierr', sets[step]); if (e) e.textContent = msg || ''; };
@@ -481,12 +529,12 @@ $$('[data-intake]').forEach(root => {
       (picked.length ? `<li class="tot mono dim"><span>${picked.length} file${picked.length > 1 ? 's' : ''}</span><span>${mb(tot)}</span><span></span></li>` : '');
     drop.classList.toggle('has', picked.length > 0);
   };
-  const add = list => { for (const f of list) if (!picked.some(p => p.name === f.name && p.size === f.size)) picked.push(f); renderFiles(); err(''); };
+  const add = list => { handoff.hidden = true; for (const f of list) if (!picked.some(p => p.name === f.name && p.size === f.size)) picked.push(f); renderFiles(); err(''); };
   fileIn.addEventListener('change', () => { add(fileIn.files); fileIn.value = ''; });
   ['dragover', 'dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
   drop.addEventListener('drop', e => add(e.dataTransfer.files));
-  flist.addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) { picked.splice(+b.dataset.rm, 1); renderFiles(); } });
+  flist.addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) { handoff.hidden = true; picked.splice(+b.dataset.rm, 1); renderFiles(); } });
   const valid = i => {
     if (i === 0) {
       const l = form.link.value.trim();
@@ -505,22 +553,24 @@ $$('[data-intake]').forEach(root => {
     const meta = {
       link: form.link.value.trim(), biddate: form.biddate.value, trades: $$('input[name=trades]:checked', form).map(c => c.value),
       want: (form.querySelector('input[name=want]:checked') || {}).value || 'gap', name: form.name.value.trim(), company: form.company.value.trim(),
-      email: form.email.value.trim(), phone: form.phone.value.trim(), page: location.pathname,
+      email: form.email.value.trim(), phone: form.phone.value.trim(), page: location.pathname, attribution,
     };
     const send = $('.isend', root);
+    let receipt;
     if (SUBMIT_ENDPOINT) {
       send.disabled = true; prog.hidden = false;
       try {
-        await uploadBid(meta, picked, (p, label) => { progBar.style.width = (p * 100).toFixed(1) + '%'; progP.textContent = Math.round(p * 100) + '%'; progL.textContent = label; });
+        receipt = await uploadBid(meta, picked, (p, label) => { progBar.style.width = (p * 100).toFixed(1) + '%'; progP.textContent = Math.round(p * 100) + '%'; progL.textContent = label; });
       } catch (x) {
         send.disabled = false; prog.hidden = true;
-        err(`Upload didn't go through. Paste a plan-room link instead, or email ${CONTACT_EMAIL}.`); return;
+        err('Submission was not confirmed. Your details are still here; use the email draft below.');
+        prepareEmail(meta); return;
       }
     } else {
-      // local preview / no backend: hand off to email (files can't ride along — list them)
-      const lines = [`Name: ${meta.name}`, `Company: ${meta.company}`, `Email: ${meta.email}`, `Phone: ${meta.phone}`, `Bid due: ${meta.biddate}`, `Trades: ${meta.trades.join(', ')}`, `Wants: ${meta.want}`, `Plan room: ${meta.link}`, ...(picked.length ? ['Files (attach or share a link):', ...picked.map(f => `  - ${f.name} (${mb(f.size)})`)] : [])];
-      location.href = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('Bid set — ' + meta.company)}&body=${encodeURIComponent(lines.join('\n'))}`;
+      prepareEmail(meta); return;
     }
+    handoff.hidden = true;
+    $('.ireceipt', root).textContent = receipt.id;
     form.hidden = true; $('.ihead', root).hidden = true; const ok = $('.iok', root); ok.hidden = false;
     const h = $('.slam', ok); RM ? h.classList.add('hit') : slam(h); flash();
     root.scrollIntoView({ block: 'start', behavior: RM ? 'auto' : 'smooth' });
@@ -529,21 +579,27 @@ $$('[data-intake]').forEach(root => {
 
 async function uploadBid(meta, files, onp) {
   const total = files.reduce((n, f) => n + f.size, 0) || 1; let done = 0;
-  const j = async (url, opt) => { const r = await fetch(url, opt); if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); };
+  const j = async (url, opt) => { const r = await fetch(url, { ...opt, signal: AbortSignal.timeout(120000) }); if (!r.ok) throw new Error(url + ' ' + r.status); const body = await r.json(); if (!body || body.ok === false) throw new Error('Request was not accepted'); return body; };
   const retry = async fn => { for (let a = 0; ; a++) { try { return await fn(); } catch (x) { if (a >= 2) throw x; await new Promise(r => setTimeout(r, 800 * (a + 1))); } } };
   onp(0, 'Starting');
   const start = await j(SUBMIT_ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...meta, files: files.map(f => ({ name: f.name, size: f.size, type: f.type || 'application/octet-stream' })) }) });
+  if (start.ok !== true || typeof start.id !== 'string' || !/^[\w-]+$/.test(start.id) || !Array.isArray(start.uploads) || start.uploads.length !== files.length) throw new Error('Missing inquiry reference');
   for (let i = 0; i < files.length; i++) {
-    const f = files[i], up = start.uploads[i], q = `key=${encodeURIComponent(up.key)}&uploadId=${encodeURIComponent(up.uploadId)}`, parts = [];
+    const f = files[i], up = start.uploads[i], parts = [];
+    if (!up || typeof up.key !== 'string' || typeof up.uploadId !== 'string') throw new Error('Invalid upload reference');
+    const q = `key=${encodeURIComponent(up.key)}&uploadId=${encodeURIComponent(up.uploadId)}`;
     for (let n = 0, off = 0; off < f.size; n++, off += CHUNK) {
       const blob = f.slice(off, off + CHUNK);
       parts.push(await retry(() => j(`${UPLOAD_ENDPOINT}?${q}&part=${n + 1}`, { method: 'PUT', body: blob })));
       done += blob.size; onp(done / total, `Uploading ${i + 1} of ${files.length} · ${f.name}`);
     }
-    await retry(() => j(`${UPLOAD_ENDPOINT}?${q}&action=complete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ parts }) }));
+    const complete = await retry(() => j(`${UPLOAD_ENDPOINT}?${q}&action=complete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ parts }) }));
+    if (complete.ok !== true) throw new Error('File completion was not confirmed');
   }
-  await j(`${SUBMIT_ENDPOINT}?id=${encodeURIComponent(start.id)}&action=done`, { method: 'POST' });
+  const receipt = await j(`${SUBMIT_ENDPOINT}?id=${encodeURIComponent(start.id)}&action=done`, { method: 'POST' });
+  if (receipt.ok !== true || receipt.id !== start.id || receipt.status !== 'received') throw new Error('Missing receipt');
   onp(1, 'Done');
+  return receipt;
 }
 
 // ---- mobile sticky CTA bar: hidden over the hero and whenever an intake is on screen ---------
