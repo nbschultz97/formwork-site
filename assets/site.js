@@ -15,8 +15,8 @@ const CHUNK = 10 * 1024 * 1024;                            // 10 MB parts: R2 mu
 // TODO(owner): CONTACT_EMAIL is used for every mailto (intake fallback, book-a-call, upload errors).
 //              Swap it for a formwork address once one exists (also update the one <noscript> line in index.html).
 const CONTACT_EMAIL = 'hello@tryformwork.com';
-// TODO(owner): Cal.com (or similar) booking URL, e.g. 'https://cal.com/formwork/15min'. null = static placeholder + mailto.
-const CAL_URL = null;
+// Existing Noah discovery event; preserve its availability and connected calendar.
+const CAL_URL = 'https://calendly.com/noah-ceradonsystems/30min';
 // Social links live in each page's footer (<div class="socials">).
 // ==============================================================================================
 
@@ -419,12 +419,28 @@ if (modal) {
 }
 
 // ---- book a call -----------------------------------------------------------------------------
+const bookingURL = new URL(CAL_URL);
+bookingURL.searchParams.set('utm_source', 'formwork');
+bookingURL.searchParams.set('utm_medium', 'website');
+bookingURL.searchParams.set('utm_campaign', 'discovery');
+const embeddedBookingURL = new URL(bookingURL);
+embeddedBookingURL.searchParams.set('embed_domain', location.hostname);
+embeddedBookingURL.searchParams.set('embed_type', 'Inline');
+embeddedBookingURL.searchParams.set('background_color', '030303');
+embeddedBookingURL.searchParams.set('text_color', 'f2f0ea');
+embeddedBookingURL.searchParams.set('primary_color', 'ff5100');
 $$('[data-cal]').forEach(el => {
-  if (CAL_URL) el.innerHTML = `<iframe src="${esc(CAL_URL)}?embed=true&theme=dark" title="Book a call with Formwork" loading="lazy" style="width:100%;height:100%;min-height:560px;border:0"></iframe>`;
-  // else: the static placeholder in the markup stays (mailto link). TODO(owner): set CAL_URL above.
+  el.style.padding = '0';
+  const frame = document.createElement('iframe');
+  frame.src = embeddedBookingURL.toString();
+  frame.title = 'Book a 30-minute discovery call with Noah';
+  frame.loading = 'lazy';
+  frame.style.cssText = 'width:100%;height:720px;border:0';
+  el.replaceChildren(frame);
 });
-$$('[data-cal] a[data-book]').forEach(a => { a.href = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('Book a call — Formwork')}`; });
-if (CAL_URL) $$('a[data-book]').forEach(a => { if (!a.closest('[data-cal]')) { a.href = CAL_URL; a.target = '_blank'; a.rel = 'noopener'; } });
+$$('a[data-book]').forEach(a => {
+  a.href = bookingURL.toString(); a.target = '_blank'; a.rel = 'noopener';
+});
 
 // ---- fast bid intake ([data-intake]) ---------------------------------------------------------
 const mb = n => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
